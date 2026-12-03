@@ -16,6 +16,11 @@
  * translated: CR, LF and ^Z in a disk file are copied like any other
  * byte.  Only input from a character device (the console, AUX) ends at
  * a ^Z, which is how DOS devices mark the end of input.
+ *
+ * Output to the console is the one exception, as in head16 and tail16:
+ * there every line ending (CR LF, LF or CR) is written as CR LF, so
+ * that Unix and Mac text reads properly on the screen.  To a file, a
+ * pipe or any other device the bytes go out unchanged.
  */
 
 #include <stdio.h>
@@ -32,11 +37,15 @@
 #define BUFSIZE   4096          /* the copy buffer */
 #define PATHMAX   128           /* a DOS path, with its terminator */
 #define CTRL_Z    0x1A
+#define CR        0x0D
+#define LF        0x0A
 
 static const char *progname = "cat";
 
 static unsigned char buf[BUFSIZE];
 static int status = 0;
+static int console = 0;         /* standard output is the console */
+static int pendcr = 0;          /* the last byte copied was a CR */
 
 /* Writes "cat: NAME: TEXT" to standard error. */
 static void complain(const char *name, const char *text)
@@ -85,8 +94,10 @@ static void usage(FILE *fp)
         "      --version  output version information and exit\n"
         "  --             end of options: later arguments are FILEs\n"
         "\n"
-        "Bytes are copied unchanged.  From the console, Ctrl+Z then Enter\n"
-        "ends input.  Do not redirect to a file that is also an input.\n",
+        "Bytes are copied unchanged, except that on the console each line\n"
+        "ending (CR LF, LF or CR) is shown as CR LF.  From the console,\n"
+        "Ctrl+Z then Enter ends input.  Do not redirect to a file that is\n"
+        "also an input.\n",
         fp);
 }
 
@@ -101,45 +112,81 @@ static void put(const unsigned char *p, unsigned n)
             complain("write error", strerror(errno));
             exit(1);
         }
-        if (done == 0) {        /* DOS writes short on a full disk */
+        if (done < n && console && p[done] == CTRL_Z) {
+            done++;             /* the console driver stops at a ^Z: */
+        } else if (done == 0) { /* skip it, and write the rest */
             complain("write error", strerror(ENOSPC));
-            exit(1);
+            exit(1);            /* DOS writes short on a full disk */
         }
         p += done;
         n -= done;
     }
 }
 
-/* Whether handle H is a character device (INT 21h 4400h, DX bit 7). */
-static int is_device(int h)
+/* Handle H's device information (INT 21h 4400h), or 0 if DOS has none:
+   bit 7 is a character device, and for one, bit 1 the console output. */
+static unsigned devinfo(int h)
 {
     union REGS r;
 
     r.x.ax = 0x4400;
     r.x.bx = h;
     intdos(&r, &r);
-    return !r.x.cflag && (r.x.dx & 0x80) != 0;
+    return r.x.cflag ? 0 : r.x.dx;
+}
+
+/* Rewrites the N bytes read into the top half of buf at its start, with
+   each line ending (CR LF, LF or CR) as CR LF, and returns their new
+   length.  A byte gives at most two, so the bytes written never pass
+   the next byte to read.  pendcr carries a CR whose LF may come in the
+   next read, or the next operand. */
+static unsigned crlf(unsigned n)
+{
+    const unsigned char *s = buf + BUFSIZE / 2;
+    unsigned char *d = buf;
+    unsigned char c;
+
+    while (n-- > 0) {
+        c = *s++;
+        if (c == LF && pendcr) {        /* CR LF went out at the CR */
+            pendcr = 0;
+            continue;
+        }
+        pendcr = c == CR;
+        if (c == CR || c == LF) {
+            *d++ = CR;
+            c = LF;
+        }
+        *d++ = c;
+    }
+    return (unsigned)(d - buf);
 }
 
 /* Copies handle H, named NAME in messages, to standard output, until the
-   end of the file, or for a device a ^Z. */
+   end of the file, or for a device a ^Z.  To the console, half a buffer
+   is read at a time, and its line endings made CR LF in place. */
 static void copy(int h, const char *name)
 {
-    int dev = is_device(h);
+    int dev = (devinfo(h) & 0x80) != 0;
+    unsigned char *in = console ? buf + BUFSIZE / 2 : buf;
+    unsigned room = console ? BUFSIZE / 2 : BUFSIZE;
     unsigned n;
     unsigned char *z;
+    int end = 0;
 
-    for (;;) {
-        if (_dos_read(h, buf, BUFSIZE, &n) != 0) {
+    while (!end) {
+        if (_dos_read(h, in, room, &n) != 0) {
             fail(name, strerror(errno));
             return;
         }
         if (n == 0)
             return;
-        if (dev && (z = memchr(buf, CTRL_Z, n)) != NULL) {
-            put(buf, (unsigned)(z - buf));
-            return;
+        if (dev && (z = memchr(in, CTRL_Z, n)) != NULL) {
+            n = (unsigned)(z - in);
+            end = 1;
         }
+        if (console)
+            n = crlf(n);
         put(buf, n);
     }
 }
@@ -254,6 +301,10 @@ int main(int argc, char **argv)
             }
         }
     }
+
+    /* The console: a character device that is the console output, not
+       NUL, PRN or AUX, nor a device that is only the console input. */
+    console = (devinfo(1) & 0x82) == 0x82;
 
     for (; i < argc; i++) {
         cat_operand(argv[i]);

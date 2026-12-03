@@ -38,6 +38,11 @@ Notes
   copied like any other byte, so binary files can be joined. Only typed
   input, or another device, ends at a Ctrl+Z.
 
+  On the screen (CON) only, each line ending, CR LF, LF or CR, is shown
+  as CR LF, so Unix and Mac text files show one line per row, and a
+  Ctrl+Z is skipped. Output to a file, a pipe, NUL, PRN or AUX keeps
+  every byte as it is.
+
   Never redirect the output to one of the input files: the shell empties
   it before CAT reads it. So CAT *.TXT >ALL.TXT loses data, where
   CAT *.TXT >ALL.OUT does not.

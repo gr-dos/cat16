@@ -6,8 +6,8 @@ and [libc16](https://github.com/gr-dos/libc16).
 `cat.exe` is a small-model 8086 executable (about 5 KB on disk, 12 KB
 of conventional memory) that runs on any DOS from 2.0 and an original
 PC up. It copies files, or its standard input, to standard output byte
-for byte, and expands DOS wildcards itself, since `COMMAND.COM` does
-not. It is not a GNU coreutils clone: the formatting switches (`-n`,
+for byte (on the console, with each line ending shown as CR LF), and
+expands DOS wildcards itself, since `COMMAND.COM` does not. It is not a GNU coreutils clone: the formatting switches (`-n`,
 `-b`, `-s`, `-v`, `-E`, `-T` and so on) are left out.
 
 It follows the [gr-dos/hello16](https://github.com/gr-dos/hello16)
@@ -87,7 +87,8 @@ text-mode translation: CR, LF, NUL, bytes from 80h up and Ctrl+Z (1Ah)
 in a disk file are copied like any other byte, and a disk file is
 copied to its end, past any Ctrl+Z, whatever it holds. The same holds
 for standard input redirected from a file (`cat <FILE`) or from a pipe,
-which `COMMAND.COM` makes with a temporary file.
+which `COMMAND.COM` makes with a temporary file. Output to the console
+is the one exception (below).
 
 Input from a character device, such as the console, ends at a Ctrl+Z,
 which is how DOS devices mark the end of input: `cat` copies what came
@@ -98,8 +99,33 @@ line of its own or after the last text, which is then copied without a
 line ending. Ctrl+C or Ctrl+Break stops `cat` as it stops any DOS
 program, with the input up to the last full line already written.
 
-Output to the console is written as is too; what a device does with
-control characters (CR, LF, bell, Ctrl+Z) is up to the device.
+### Line endings on the console
+
+As in [head16](https://github.com/gr-dos/head16) and
+[tail16](https://github.com/gr-dos/tail16):
+
+- **To the console**, every line ending (CR LF, a lone LF or a lone CR)
+  is written as CR LF, so that a Unix (LF) or classic Mac (CR) file
+  reads properly on the screen, with no staircase and no lines written
+  over each other. A CR LF stays one CR LF, also when its CR ends one
+  read buffer or operand and its LF starts the next: the operands are
+  one stream, with nothing added between them. Nothing is added after
+  a last line that has no ending.
+- **To a file, a pipe or another device**, the bytes are copied
+  unchanged, so `cat UNIX.TXT >NEW.TXT` gives a file with LF endings.
+
+"The console" is a character device that DOS marks as the console
+output (bits 7 and 1 of its device information, INT 21h 4400h): `CON`.
+`NUL`, `PRN` and `AUX` get the bytes unchanged, and so does a device
+that is only the console input.
+
+The DOS console driver ends a write at a Ctrl+Z; on the console `cat`
+skips the Ctrl+Z and writes the rest, so a file that holds one is still
+shown in full (and is not taken for a full disk). Other control
+characters (bell, backspace, NUL) are written as they are; what the
+console does with them is up to it. To the console `cat` reads 2 KB at
+a time, half its buffer, and rewrites the line endings into the whole
+buffer, so the memory is the same.
 
 ### Errors
 
@@ -116,10 +142,10 @@ status 1: there is no point copying further operands.
 
 | | Bytes |
 |---|---|
-| `cat.exe` file | 5,416 |
+| `cat.exe` file | 5,678 |
 | Disk space, 360 KB floppy (1 KB clusters) | 6,144 |
-| Disk space, 1.44 MB floppy (512-byte clusters) | 5,632 |
-| Conventional memory to load (PSP 256 + image 5,368, to a paragraph 5,376, + BSS and stack 6,624) | 12,256 |
+| Disk space, 1.44 MB floppy (512-byte clusters) | 6,144 |
+| Conventional memory to load (PSP 256 + image 5,630, to a paragraph 5,632, + BSS and stack 6,624) | 12,512 |
 | of which the copy buffer | 4,096 |
 
 Files are streamed through one fixed 4 KB buffer, whatever their size.
@@ -136,10 +162,11 @@ model's 64 KB data segment (a few thousand) is reported as `Not enough
 memory`.
 
 Expanding wildcards with libc16's `libc16_glob` and `libc16_globfree`
-(#3) rather than cat16's own find-first and find-next loop costs 430
+(#3) rather than cat16's own find-first and find-next loop cost 430
 bytes of `cat.exe` and 288 bytes of conventional memory to load (0.01,
 with its own loop: 4,986 bytes, 5,120 on either floppy, 11,968 to load,
-and 13 bytes of heap per name), for the same behavior.
+and 13 bytes of heap per name), for the same behavior. Console line
+endings (#4) added 262 more (5,416 to 5,678 bytes).
 
 The sizes are from the `.EXE` header (`image` and `min alloc`) and
 `cat.map`.
@@ -178,7 +205,8 @@ To move to a newer libc16, set `version` and `sha256` in
 
 `make test` runs `tests/run.sh` under a headless DOSBox-X, emulating an
 8086 (`cputype=8086`). It needs `dosbox-x`, `nasm` (for the test
-helpers) and `mtools` (for the floppy images). Set `KEEP=1` to keep the
+helpers), `mtools` (for the floppy images) and `perl` (for the expected
+console output). Set `KEEP=1` to keep the
 work directory, and `DOSBOX=` for another DOSBox-X binary.
 
 As in hello16, one batch file runs every DOS-side step, recording each
@@ -208,6 +236,20 @@ should give. The steps cover:
   by Ctrl+Z and Enter, on a line of its own, mid-line, and between
   files (DOSBox-X's own `AUTOTYPE` cannot type Ctrl+Z, and its console
   does not turn F6 into one as MS-DOS does);
+- line endings on the console: `tests/fakecon.asm` runs `cat` with its
+  standard output, really a file, reported by INT 21h 4400h as the
+  console, and with writes stopping at a Ctrl+Z as the console
+  driver's do, so the exact bytes can be checked: CR LF, LF, CR, mixed
+  and consecutive endings, an empty file, a last line with no ending,
+  CR LF across the 2 KB and 4 KB read boundaries and a lone CR across
+  one, CR LF split between two operands and between a file and
+  standard input, binary files with Ctrl+Z, and redirected input.
+  Each is compared with the input made CR LF by `perl`;
+- the same files unchanged when `fakecon` reports `NUL`, `AUX` or a
+  console-input-only device, to a file, through a pipe, and to `NUL`;
+- the real console: `cat` writes LF, CR and mixed files to the DOSBox-X
+  screen, and `tests/scrdump.asm` (from head16) reads the screen back:
+  every line starts at the left, one per row;
 - a full disk: a 200 KB file sent to a 160 KB floppy image fails with
   status 1;
 - a directory search that fails part way: `tests/findfail.asm` runs
@@ -259,9 +301,10 @@ These are hello16's (see its README for the full text).
 - `VERSION`: the version, compiled in and printed by `--version`
 - `help/topics/CAT.txt`: the GR-DOS help topic
 - `tests/run.sh`: the test suite, run under DOSBox-X by `make test`
-- `tests/err2out.asm`, `tests/findfail.asm`, `tests/keys.asm`: 8086
-  test helpers (stderr capture, a failing directory search, typed
-  keystrokes)
+- `tests/err2out.asm`, `tests/findfail.asm`, `tests/keys.asm`,
+  `tests/fakecon.asm`, `tests/scrdump.asm`: 8086 test helpers (stderr
+  capture, a failing directory search, typed keystrokes, standard output
+  taken for a device, the screen read back)
 - `.github/workflows/ci.yml`: build and test on PRs and pushes to `main`
 - `.github/workflows/release.yml`: tag and release when `VERSION` changes
 
