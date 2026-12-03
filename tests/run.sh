@@ -19,6 +19,17 @@
 #   keys.com     puts keystrokes in the BIOS keyboard buffer ("~" is
 #                Enter, "^" is Ctrl+Z), so that cat reads them from the
 #                console (CON), not from a redirected file
+#   fakecon.com  runs cat with its standard output, really a file,
+#                answering INT 21h 4400h as the console (C), NUL (N),
+#                AUX (A) or a console-input-only device (I); for C,
+#                writes also stop at a Ctrl+Z, as the DOS console
+#                driver's do.  So the bytes cat sends the console can
+#                be compared exactly
+#   scrdump.com  writes the text screen to standard output (head16's),
+#                for what cat shows on the real console
+#
+# Output to the console has its line endings made CR LF; that is
+# checked against perl, which does the same to the input bytes.
 #
 # Two floppy images (mtools) are mounted as well: A: holds files written
 # in an unsorted directory order, with a volume label, a subdirectory,
@@ -43,8 +54,10 @@ command -v "$DOSBOX" >/dev/null || { echo "$DOSBOX not found" >&2; exit 2; }
 for t in mformat mcopy mmd mattrib; do
     command -v $t >/dev/null || { echo "$t (mtools) not found" >&2; exit 2; }
 done
+command -v perl >/dev/null || { echo "perl not found" >&2; exit 2; }
 for f in "$exe" "$helpers/err2out.com" "$helpers/findfail.com" \
-         "$helpers/keys.com"; do
+         "$helpers/keys.com" "$helpers/fakecon.com" \
+         "$helpers/scrdump.com"; do
     [ -f "$f" ] || { echo "$f not found" >&2; exit 2; }
 done
 
@@ -60,7 +73,8 @@ export LC_ALL
 cd "$work" || exit 2
 mkdir c
 cp "$exe" c/cat.exe
-cp "$helpers/err2out.com" "$helpers/findfail.com" "$helpers/keys.com" c/
+cp "$helpers/err2out.com" "$helpers/findfail.com" "$helpers/keys.com" \
+   "$helpers/fakecon.com" "$helpers/scrdump.com" c/
 
 # Host names in mixed case: DOS sees them in upper case.
 printf 'alpha\n' > c/a.txt                      # LF only
@@ -90,6 +104,24 @@ while [ $i -lt 256 ]; do
     i=$((i + 1))
 done > c/BIN.DAT
 printf '\0\032\r\n\n\r\032\032\0\377\200' >> c/BIN.DAT
+
+# Line endings, for the console: CR LF, LF, CR, and mixed and
+# consecutive ones (.LIN, which the *.TXT steps do not match).
+printf 'one\r\ntwo\r\n' > c/CRLF.LIN
+printf 'one\ntwo\n' > c/LF.LIN
+printf 'one\rtwo\r' > c/CR.LIN
+printf 'a\r\nb\nc\rd\n\re\r\r\nf\n\ng\r\rh' > c/MIXED.LIN
+# A CR ending one operand, and the LF that starts the next.
+printf 'p\r' > c/CREND.LIN
+printf '\nq\n' > c/LFBEG.LIN
+# CR LF across the console's 2 KB reads (bytes 2047 and 2048), a lone
+# CR across the next (4095, then "c"), and CR LF across cat's 4 KB
+# buffer (6143 and 6144).
+{
+    head -c 2047 /dev/zero | tr '\0' a; printf '\r\n'
+    head -c 2046 /dev/zero | tr '\0' b; printf '\rc'
+    head -c 2046 /dev/zero | tr '\0' d; printf '\r\ne\n'
+} > c/BOUND.LIN
 
 # Several 4 KB buffers and a part; and too big for a 160 KB floppy.
 head -c 20011 /dev/urandom > c/BIG.DAT
@@ -244,6 +276,52 @@ findfail cat.exe *.TXT A.TXT >o49.out
 call rc 49
 findfail cat.exe B.TXT >o50.out
 call rc 50
+rem --- the console: each line ending as CR LF (fakecon C)
+fakecon C cat.exe CRLF.LIN >o51.out
+call rc 51
+fakecon C cat.exe LF.LIN >o52.out
+call rc 52
+fakecon C cat.exe CR.LIN >o53.out
+call rc 53
+fakecon C cat.exe MIXED.LIN >o54.out
+call rc 54
+fakecon C cat.exe EMPTY.DAT >o55.out
+call rc 55
+fakecon C cat.exe C.TXT >o56.out
+call rc 56
+fakecon C cat.exe BOUND.LIN >o57.out
+call rc 57
+fakecon C cat.exe CREND.LIN LFBEG.LIN >o58.out
+call rc 58
+fakecon C cat.exe CREND.LIN - <LFBEG.LIN >o59.out
+call rc 59
+fakecon C cat.exe CR.LIN LF.LIN MIXED.LIN C.TXT CRLF.LIN >o60.out
+call rc 60
+fakecon C cat.exe BIN.DAT >o61.out
+call rc 61
+fakecon C cat.exe BIG.DAT >o62.out
+call rc 62
+fakecon C cat.exe <MIXED.LIN >o63.out
+call rc 63
+rem --- other devices, and files and pipes: bytes unchanged
+fakecon N cat.exe MIXED.LIN BIN.DAT >o64.out
+call rc 64
+fakecon A cat.exe MIXED.LIN BIN.DAT >o65.out
+call rc 65
+fakecon I cat.exe MIXED.LIN BIN.DAT >o66.out
+call rc 66
+cat MIXED.LIN CR.LIN LF.LIN CREND.LIN LFBEG.LIN >o67.out
+call rc 67
+cat BOUND.LIN >o68.out
+call rc 68
+cat MIXED.LIN CR.LIN | cat >o69.out
+call rc 69
+cat MIXED.LIN BIN.DAT >NUL
+call rc 70
+rem --- the real console: what the screen shows
+cls
+cat LF.LIN CR.LIN MIXED.LIN CREND.LIN LFBEG.LIN
+scrdump >o71.out
 EOS
 
 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy timeout 300 \
@@ -387,6 +465,60 @@ rc 48 0; same 48 $(i=1; while [ $i -le 300 ]; do printf 'MANY/F%03d.DAT ' $i; i=
 rc 49 1; bytes 49 'cat: *.TXT: Permission denied\r\nalpha\n'
 # the hook changes nothing else
 rc 50 0; same 50 B.txt
+
+# console Ctrl+Z skipped
+# con STEP FILE...; ON.OUT must be the FILEs' bytes with every CR LF,
+# LF and CR made CR LF, as on the console, and (as fakecon's console
+# stops a write there and cat skips it) without Ctrl+Z
+con() {
+    n=$1
+    shift
+    cat -- "$@" < /dev/null |
+        perl -0777 -pe 's/\r\n|\r|\n/\r\n/g; s/\x1a//g' > ../want.con
+    if [ ! -f "O$n.OUT" ]; then
+        not_ok "step $n: no output file"
+    elif cmp -s "O$n.OUT" ../want.con; then
+        ok
+    else
+        not_ok "step $n: console output differs"
+        cmp "O$n.OUT" ../want.con | sed 's/^/    /'
+    fi
+}
+
+# the console: line endings made CR LF, nothing doubled or added
+rc 51 0; bytes 51 'one\r\ntwo\r\n'
+rc 52 0; bytes 52 'one\r\ntwo\r\n'
+rc 53 0; bytes 53 'one\r\ntwo\r\n'
+rc 54 0; bytes 54 'a\r\nb\r\nc\r\nd\r\n\r\ne\r\n\r\nf\r\n\r\ng\r\n\r\nh'
+rc 54 0; con 54 MIXED.LIN
+rc 55 0; same 55
+rc 56 0; bytes 56 'charlie'
+rc 57 0; con 57 BOUND.LIN
+# a CR LF split between operands is one line ending
+rc 58 0; bytes 58 'p\r\nq\r\n'
+rc 59 0; bytes 59 'p\r\nq\r\n'
+rc 60 0; con 60 CR.LIN LF.LIN MIXED.LIN c.TXT CRLF.LIN
+rc 61 0; con 61 BIN.DAT
+rc 62 0; con 62 BIG.DAT
+rc 63 0; con 63 MIXED.LIN
+
+# NUL, AUX, a console-input-only device, files and pipes: unchanged
+rc 64 0; same 64 MIXED.LIN BIN.DAT
+rc 65 0; same 65 MIXED.LIN BIN.DAT
+rc 66 0; same 66 MIXED.LIN BIN.DAT
+rc 67 0; same 67 MIXED.LIN CR.LIN LF.LIN CREND.LIN LFBEG.LIN
+rc 68 0; same 68 BOUND.LIN
+rc 69 0; same 69 MIXED.LIN CR.LIN
+rc 70 0
+
+# the real console: every line starts at the left, one per row (no
+# staircase from LF, no overwriting from CR), then blank rows
+cat LF.LIN CR.LIN MIXED.LIN CREND.LIN LFBEG.LIN |
+    perl -0777 -pe 's/\r\n|\r|\n/\n/g; s/\n?\z/\n/' > ../want.scr
+rows=$(wc -l < ../want.scr)
+check "step 71: the screen" sh -c \
+    "tr -d '\r' < O71.OUT | head -n $rows | cmp -s - ../want.scr &&
+     ! tr -d '\r' < O71.OUT | tail -n +$((rows + 1)) | grep -q ."
 
 # the GR-DOS help topic (gr-dos/gr-dos#90): its header, plain ASCII,
 # and lines that fit an 80-column screen
