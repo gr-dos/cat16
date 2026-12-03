@@ -113,8 +113,8 @@ static void put(const unsigned char *p, unsigned n)
             exit(1);
         }
         if (done < n && console && p[done] == CTRL_Z) {
-            done++;             /* the console driver stops at a ^Z: */
-        } else if (done == 0) { /* skip it, and write the rest */
+            done++;             /* a console driver that stops at a */
+        } else if (done == 0) { /* ^Z: skip it, and write the rest */
             complain("write error", strerror(ENOSPC));
             exit(1);            /* DOS writes short on a full disk */
         }
