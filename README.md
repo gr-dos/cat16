@@ -138,7 +138,7 @@ status 1: there is no point copying further operands.
 
 ## Resources
 
-`cat.exe` 0.02, linked with libc16 0.21:
+`cat.exe` linked with libc16 0.21:
 
 | | Bytes |
 |---|---|
