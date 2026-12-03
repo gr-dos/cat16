@@ -9,8 +9,8 @@
  * Each operand is copied to standard output in order, byte for byte,
  * through one fixed 4 KB buffer.  "-" is standard input, as is no
  * operand at all.  An operand with * or ? in its last part is a DOS
- * wildcard, expanded here (COMMAND.COM does not), its matches copied in
- * case-insensitive name order.
+ * wildcard, expanded here with libc16_glob (COMMAND.COM does not), its
+ * matches copied in case-insensitive name order.
  *
  * All file I/O is DOS handle I/O (INT 21h 3Fh/40h), so nothing is
  * translated: CR, LF and ^Z in a disk file are copied like any other
@@ -23,6 +23,7 @@
 #include <string.h>
 #include <errno.h>
 #include <dos.h>
+#include <libc16.h>
 
 #ifndef VERSION
 #define VERSION   "unknown"
@@ -30,14 +31,11 @@
 
 #define BUFSIZE   4096          /* the copy buffer */
 #define PATHMAX   128           /* a DOS path, with its terminator */
-#define NAMELEN   13            /* an 8.3 name, with its terminator */
-#define MAXNAMES  4096          /* names one wildcard may match */
 #define CTRL_Z    0x1A
 
 static const char *progname = "cat";
 
 static unsigned char buf[BUFSIZE];
-static char path[PATHMAX + NAMELEN];
 static int status = 0;
 
 /* Writes "cat: NAME: TEXT" to standard error. */
@@ -165,94 +163,56 @@ static void cat_file(const char *name)
     _dos_close(h);
 }
 
-static int __cdecl by_name(const void *a, const void *b)
+/* Expands the wildcard PAT and copies each ordinary file it matches, in
+   name order.  libc16_glob does the matching with DOS's own search
+   (INT 21h 4Eh/4Fh), leaves out directories, the volume label and
+   hidden and system files, and sorts the paths ignoring case.  A
+   search that fails part way gives no paths at all, so a short list is
+   never copied.  The paths are freed before the next operand. */
+static void cat_wild(const char *pat)
 {
-    return stricmp((const char *)a, (const char *)b);
-}
-
-/* Expands the wildcard PAT, whose last part starts at BASE, and copies
-   each regular file it matches, in name order. */
-static void cat_wild(const char *pat, const char *base)
-{
-    struct find_t f;
-    char *names = NULL;
-    char *more;
-    unsigned count = 0;
-    unsigned room = 0;
-    unsigned dir = (unsigned)(base - pat);
+    libc16_glob_t g;
     unsigned i;
-    unsigned err;
 
-    for (i = 0; i < dir; i++) {
-        if (pat[i] == '*' || pat[i] == '?') {
-            fail(pat, "wildcards are allowed only in the file name");
-            return;
-        }
-    }
-    if (strlen(pat) >= PATHMAX) {
-        fail(pat, "path too long");
+    switch (libc16_glob(pat, 0, &g)) {
+    case 0:
+        break;
+    case LIBC16_GLOB_NOMATCH:
+        fail(pat, "no matching files");
         return;
-    }
-
-    /* Attribute 0: normal, read-only and archive files only; DOS leaves
-       out hidden and system files, directories and the volume label. */
-    for (err = _dos_findfirst(pat, 0, &f); err == 0; err = _dos_findnext(&f)) {
-        if (f.attrib & (_A_SUBDIR | _A_VOLID | _A_HIDDEN | _A_SYSTEM))
-            continue;
-        if (count == room) {
-            room = room == 0 ? 16 : room < MAXNAMES / 2 ? room * 2 : MAXNAMES;
-            more = count < MAXNAMES ? realloc(names, room * NAMELEN) : NULL;
-            if (more == NULL) {
-                free(names);
-                fail(pat, strerror(ENOMEM));
-                return;
-            }
-            names = more;
-        }
-        memcpy(names + count * NAMELEN, f.name, NAMELEN);
-        names[count * NAMELEN + NAMELEN - 1] = '\0';
-        count++;
-    }
-    /* The search ends with 18 (no more files), or 2 (none at all) from
-       some DOSes.  Anything else (3: no such path, or a disk error) is
-       a failure, and a partial list is not copied. */
-    if (err != 2 && err != 18) {
-        free(names);
+    default:            /* no such path, a disk error, out of memory */
         fail(pat, strerror(errno));
         return;
     }
-    if (count == 0) {
-        fail(pat, "no matching files");
-        return;
-    }
-
-    qsort(names, count, NAMELEN, by_name);
-    memcpy(path, pat, dir);
-    for (i = 0; i < count; i++) {
-        strcpy(path + dir, names + i * NAMELEN);
-        cat_file(path);
-    }
-    free(names);
+    for (i = 0; i < g.gl_pathc; i++)
+        cat_file(g.gl_pathv[i]);
+    libc16_globfree(&g);
 }
 
 /* Copies operand ARG: "-" for standard input, a wildcard, or a file. */
 static void cat_operand(const char *arg)
 {
-    const char *base = arg;
     const char *p;
+    int wild = 0;
 
     if (strcmp(arg, "-") == 0) {
         copy(0, "-");
         return;
     }
     for (p = arg; *p != '\0'; p++) {
-        if (*p == '\\' || *p == '/' || *p == ':')
-            base = p + 1;
+        if (*p == '*' || *p == '?') {
+            wild = 1;
+        } else if (wild && (*p == '\\' || *p == '/' || *p == ':')) {
+            fail(arg, "wildcards are allowed only in the file name");
+            return;
+        }
     }
-    if (strpbrk(arg, "*?") != NULL)
-        cat_wild(arg, base);
-    else
+    if (!wild)
         cat_file(arg);
+    else if (p - arg >= PATHMAX)
+        fail(arg, "path too long");
+    else
+        cat_wild(arg);
 }
 
 int main(int argc, char **argv)
