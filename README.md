@@ -119,10 +119,17 @@ output (bits 7 and 1 of its device information, INT 21h 4400h): `CON`.
 `NUL`, `PRN` and `AUX` get the bytes unchanged, and so does a device
 that is only the console input.
 
-The DOS console driver ends a write at a Ctrl+Z; on the console `cat`
-skips the Ctrl+Z and writes the rest, so a file that holds one is still
-shown in full (and is not taken for a full disk). Other control
-characters (bell, backspace, NUL) are written as they are; what the
+A Ctrl+Z (1Ah) in the output is not removed: `cat` sends it to the
+console like any other byte. Some console drivers end a write at a
+Ctrl+Z, writing only the bytes before it; for those, when the console
+takes fewer bytes than asked and the next one is a Ctrl+Z, `cat` skips
+that one byte and writes the rest, so a file that holds one is still
+shown in full (and is not taken for a full disk). A console that takes
+the Ctrl+Z keeps its own behavior: DOSBox-X's, for one, shows it as a
+character (an arrow). This is about output only: input from the
+console or another device still ends at its Ctrl+Z, as above, and
+output to a file, a pipe or another device keeps every Ctrl+Z. Other
+control characters (bell, backspace, NUL) are written as they are; what the
 console does with them is up to it. To the console `cat` reads 2 KB at
 a time, half its buffer, and rewrites the line endings into the whole
 buffer, so the memory is the same.
@@ -138,7 +145,7 @@ status 1: there is no point copying further operands.
 
 ## Resources
 
-`cat.exe` linked with libc16 0.21:
+`cat.exe` 0.02, linked with libc16 0.21:
 
 | | Bytes |
 |---|---|
@@ -238,8 +245,9 @@ should give. The steps cover:
   does not turn F6 into one as MS-DOS does);
 - line endings on the console: `tests/fakecon.asm` runs `cat` with its
   standard output, really a file, reported by INT 21h 4400h as the
-  console, and with writes stopping at a Ctrl+Z as the console
-  driver's do, so the exact bytes can be checked: CR LF, LF, CR, mixed
+  console, and with writes stopping at a Ctrl+Z as some console
+  drivers' do (so the Ctrl+Z is not in what it records), so the exact
+  bytes can be checked: CR LF, LF, CR, mixed
   and consecutive endings, an empty file, a last line with no ending,
   CR LF across the 2 KB and 4 KB read boundaries and a lone CR across
   one, CR LF split between two operands and between a file and

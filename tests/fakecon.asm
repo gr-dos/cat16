@@ -13,7 +13,7 @@
 ;   I  a device that is only the console input: 8081h
 ;
 ; With C, writes to handle 1 (INT 21h 40h) also stop at a Ctrl+Z, as
-; the DOS console driver's do: DOS writes the bytes before it and
+; some DOS console drivers' do (DOSBox-X's does not): DOS writes the bytes before it and
 ; returns their count.  Standard error is left alone.  The rest of the
 ; command tail, starting with the blank before ARGUMENTS, is passed to
 ; PROGRAM unchanged.  The exit status is PROGRAM's, or 255 if it could
