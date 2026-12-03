@@ -48,8 +48,8 @@ output name the pattern does not match, such as `cat *.TXT >ALL.OUT`.
   copies nothing more, while at the console it reads what is typed
   next, as a Unix `cat` does at a terminal.
 - **Wildcards.** An operand with `*` or `?` in its last part is a DOS
-  wildcard, matched by DOS itself (INT 21h 4Eh/4Fh) as `DIR` matches it,
-  in 8.3 names: `*.TXT`, `CH??.DOC`, `SUB\*.TXT`, `A:*.*`,
+  wildcard, matched by DOS itself (INT 21h 4Eh/4Fh, through libc16's
+  `libc16_glob`) as `DIR` matches it, in 8.3 names: `*.TXT`, `CH??.DOC`, `SUB\*.TXT`, `A:*.*`,
   `C:\NOTES\*.TXT`. `cat` collects the matches of each operand, sorts
   them by name ignoring case (ASCII order, `A` to `Z` folded to `a` to
   `z`), and copies them in that order. Operands stay in command-line
@@ -112,24 +112,34 @@ status 1: there is no point copying further operands.
 
 ## Resources
 
-`cat.exe` 0.01, linked with libc16 0.18:
+`cat.exe` linked with libc16 0.21:
 
 | | Bytes |
 |---|---|
-| `cat.exe` file | 4,986 |
-| Disk space, 360 KB floppy (1 KB clusters) | 5,120 |
-| Disk space, 1.44 MB floppy (512-byte clusters) | 5,120 |
-| Conventional memory to load (PSP 256 + image 4,938, to a paragraph 4,944, + BSS and stack 6,768) | 11,968 |
+| `cat.exe` file | 5,416 |
+| Disk space, 360 KB floppy (1 KB clusters) | 6,144 |
+| Disk space, 1.44 MB floppy (512-byte clusters) | 5,632 |
+| Conventional memory to load (PSP 256 + image 5,368, to a paragraph 5,376, + BSS and stack 6,624) | 12,256 |
 | of which the copy buffer | 4,096 |
 
 Files are streamed through one fixed 4 KB buffer, whatever their size.
-The only other memory is for wildcards: the names matched by one
-operand are kept (13 bytes each, in a list that doubles as it grows,
-from the near heap above the stack) while they are sorted, and freed
-before the next operand: 3,328 bytes for a full 224-entry floppy root
-directory. A wildcard matching more files than fit in what is left of
-the small model's 64 KB data segment (several thousand), or more than
-4,096, is reported as `Not enough memory`.
+The only other memory is for wildcards. `libc16_glob` keeps the paths
+matched by one operand, from the near heap above the stack, while they
+are sorted and copied, and they are freed before the next operand is
+expanded. Each path is a heap block of its length plus 3 bytes, rounded
+up to 4 (the pattern's drive and directory, then the 8.3 name), and an
+array of 2-byte pointers that doubles as it grows: about 4,100 bytes
+for a full 224-entry floppy root directory of 12-character names given
+as `*.*`, and about 5,900 for the same names as `C:\NOTES\*.*`. A
+wildcard matching more files than fit in what is left of the small
+model's 64 KB data segment (a few thousand) is reported as `Not enough
+memory`.
+
+Expanding wildcards with libc16's `libc16_glob` and `libc16_globfree`
+(#3) rather than cat16's own find-first and find-next loop costs 430
+bytes of `cat.exe` and 288 bytes of conventional memory to load (0.01,
+with its own loop: 4,986 bytes, 5,120 on either floppy, 11,968 to load,
+and 13 bytes of heap per name), for the same behavior.
 
 The sizes are from the `.EXE` header (`image` and `min alloc`) and
 `cat.map`.
@@ -145,7 +155,7 @@ hello16 (rule 1):
     make clean
 
 `make` runs `scripts/fetch-libc16`, which downloads the pinned libc16
-release, 0.18, checks its SHA-256 and unpacks it into `build/libc16`;
+release, 0.21, checks its SHA-256 and unpacks it into `build/libc16`;
 the release's `tools/fetch-watcom` then fetches the Open Watcom snapshot
 libc16 names into `build/tools`. This needs `curl`, `unzip`,
 `sha256sum` and `xz`. To use a local libc16 checkout built with its own
@@ -158,7 +168,8 @@ libc16 names into `build/tools`. This needs `curl`, `unzip`,
 `wcc -zl -zld -x -ms -0 -s -bt=dos`, against libc16's headers only, and
 linked with `wlink option nodefaultlibs`: no Open Watcom runtime. `-0`
 means 8086 instructions only. The DOS calls it makes are all in libc16
-(`_dos_open`, `_dos_read`, `_dos_write`, `_dos_findfirst` and so on).
+(`_dos_open`, `_dos_read`, `_dos_write`, and `libc16_glob`'s
+`_dos_findfirst` and `_dos_findnext`).
 
 To move to a newer libc16, set `version` and `sha256` in
 `scripts/fetch-libc16` to the new release's, in the same change.
